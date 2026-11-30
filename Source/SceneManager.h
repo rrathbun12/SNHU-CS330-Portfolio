@@ -12,8 +12,12 @@
 #include "ShaderManager.h"
 #include "ShapeMeshes.h"
 
+
 #include <string>
 #include <vector>
+#include <unordered_map>
+#include <map>
+#include <tuple>
 
 /***********************************************************
  *  SceneManager
@@ -52,8 +56,32 @@ private:
 	int m_loadedTextures;
 	// loaded textures info
 	TEXTURE_INFO m_textureIDs[16];
-	// defined object materials
-	std::vector<OBJECT_MATERIAL> m_objectMaterials;
+
+	// CS-499 Enhancement:
+	// Store materials directly in a hash table instead of a vector
+	std::unordered_map<std::string, OBJECT_MATERIAL> m_objectMaterials;
+
+	// Hash table mapping texture tags to their array indices.
+	std::unordered_map<std::string, int> m_textureLookup;
+
+	// CS-499 Enhancement:
+	// Wheels and handlebars use the same circular math, so I added
+	// a shared geometry system instead of calculating them separately.
+	// The cache stores unit-circle points that can be reused at different sizes.
+
+	using ArcCacheKey = std::tuple<float, float, unsigned int>;
+
+	std::map<ArcCacheKey, std::vector<glm::vec3>> m_arcPointCache;
+
+	std::vector<glm::vec3> GenerateArcPoints(
+		float startAngleDeg,
+		float endAngleDeg,
+		unsigned int segmentCount);
+
+	const std::vector<glm::vec3>& GetCachedArcPoints(
+		float startAngleDeg,
+		float endAngleDeg,
+		unsigned int segmentCount);
 
 	// load texture images and convert to OpenGL texture data
 	bool CreateGLTexture(const char* filename, std::string tag);

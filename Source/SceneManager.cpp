@@ -3,7 +3,7 @@
 // ============
 // manage the preparing and rendering of 3D scenes - textures, materials, lighting
 //
-//  AUTHOR: Brian Battersby - SNHU Instructor / Computer Science
+//  AUTHOR: Brian Battersby - SNHU Instructor / Computer bool SceneManager::FindMaterial(
 //	Created for CS-330-Computational Graphics and Visualization, Nov. 1st, 2023
 ///////////////////////////////////////////////////////////////////////////////
 
@@ -11,6 +11,7 @@
 
 #ifndef STB_IMAGE_IMPLEMENTATION
 #define STB_IMAGE_IMPLEMENTATION
+#include <cmath>
 #include "stb_image.h"
 #endif
 
@@ -31,10 +32,15 @@ namespace
  *
  *  The constructor for the class
  ***********************************************************/
-SceneManager::SceneManager(ShaderManager *pShaderManager)
+SceneManager::SceneManager(ShaderManager* pShaderManager)
 {
 	m_pShaderManager = pShaderManager;
 	m_basicMeshes = new ShapeMeshes();
+
+	// CS-499 Enhancement:
+	// Start the texture count at zero so new textures are stored
+	// in the correct array slots instead of using an undefined value.
+	m_loadedTextures = 0;
 }
 
 /***********************************************************
@@ -109,9 +115,14 @@ bool SceneManager::CreateGLTexture(const char* filename, std::string tag)
 		stbi_image_free(image);
 		glBindTexture(GL_TEXTURE_2D, 0); // Unbind the texture
 
-		// register the loaded texture and associate it with the special tag string
 		m_textureIDs[m_loadedTextures].ID = textureID;
 		m_textureIDs[m_loadedTextures].tag = tag;
+
+		// CS-499 Enhancement:
+		// Store the texture's array index in a hash table for efficient lookup.
+		// This replaces the need to search the texture array sequentially.
+		m_textureLookup[tag] = m_loadedTextures;
+
 		m_loadedTextures++;
 
 		return true;
@@ -161,22 +172,18 @@ void SceneManager::DestroyGLTextures()
  ***********************************************************/
 int SceneManager::FindTextureID(std::string tag)
 {
-	int textureID = -1;
-	int index = 0;
-	bool bFound = false;
+	// CS-499 Enhancement:
+	// Hash-based lookup replaces the original linear search.
+	// Average lookup complexity improves from O(n) to O(1).
 
-	while ((index < m_loadedTextures) && (bFound == false))
+	auto it = m_textureLookup.find(tag);
+
+	if (it == m_textureLookup.end())
 	{
-		if (m_textureIDs[index].tag.compare(tag) == 0)
-		{
-			textureID = m_textureIDs[index].ID;
-			bFound = true;
-		}
-		else
-			index++;
+		return -1;
 	}
 
-	return(textureID);
+	return m_textureIDs[it->second].ID;
 }
 
 /***********************************************************
@@ -187,22 +194,18 @@ int SceneManager::FindTextureID(std::string tag)
  ***********************************************************/
 int SceneManager::FindTextureSlot(std::string tag)
 {
-	int textureSlot = -1;
-	int index = 0;
-	bool bFound = false;
+	// CS-499 Enhancement:
+	// Retrieve the texture slot directly from the hash table
+	// instead of searching through the texture array.
 
-	while ((index < m_loadedTextures) && (bFound == false))
+	auto it = m_textureLookup.find(tag);
+
+	if (it == m_textureLookup.end())
 	{
-		if (m_textureIDs[index].tag.compare(tag) == 0)
-		{
-			textureSlot = index;
-			bFound = true;
-		}
-		else
-			index++;
+		return -1;
 	}
 
-	return(textureSlot);
+	return it->second;
 }
 
 /***********************************************************
@@ -211,31 +214,101 @@ int SceneManager::FindTextureSlot(std::string tag)
  *  This method is used for getting a material from the previously
  *  defined materials list that is associated with the passed in tag.
  ***********************************************************/
-bool SceneManager::FindMaterial(std::string tag, OBJECT_MATERIAL& material)
+bool SceneManager::FindMaterial(
+	std::string tag,
+	OBJECT_MATERIAL& material)
 {
-	if (m_objectMaterials.size() == 0)
+	// CS-499 Enhancement:
+	// Retrieve materials directly from the hash table.
+	// Average lookup complexity: O(1).
+
+	auto it = m_objectMaterials.find(tag);
+
+	if (it == m_objectMaterials.end())
 	{
-		return(false);
+		return false;
 	}
 
-	int index = 0;
-	bool bFound = false;
-	while ((index < m_objectMaterials.size()) && (bFound == false))
+	material = it->second;
+	return true;
+}
+
+/***********************************************************
+ * CS-499 Enhancement: GenerateArcPoints()
+ *
+ * Generates points along a circle or arc using the same math
+ * for wheels, handlebars, and potentially rider geometry.
+ * Keeping this separate from rendering makes it easier to reuse.
+ *
+ * Time and space complexity: O(n)
+ ***********************************************************/
+std::vector<glm::vec3> SceneManager::GenerateArcPoints(
+	float startAngleDeg,
+	float endAngleDeg,
+	unsigned int segmentCount)
+{
+	std::vector<glm::vec3> points;
+
+	if (segmentCount == 0)
 	{
-		if (m_objectMaterials[index].tag.compare(tag) == 0)
-		{
-			bFound = true;
-			material.diffuseColor = m_objectMaterials[index].diffuseColor;
-			material.specularColor = m_objectMaterials[index].specularColor;
-			material.shininess = m_objectMaterials[index].shininess;
-		}
-		else
-		{
-			index++;
-		}
+		return points;
 	}
 
-	return(true);
+	points.reserve(segmentCount + 1);
+
+	float angleStep =
+		(endAngleDeg - startAngleDeg) / segmentCount;
+
+	for (unsigned int i = 0; i <= segmentCount; i++)
+	{
+		float angle = glm::radians(
+			startAngleDeg + i * angleStep);
+
+		points.emplace_back(
+			std::cos(angle),
+			std::sin(angle),
+			0.0f
+		);
+	}
+
+	return points;
+}
+
+/***********************************************************
+ * CS-499 Enhancement: GetCachedArcPoints()
+ *
+ * Instead of recalculating the same points every frame,
+ * this checks the cache first and only generates new points
+ * when the requested configuration hasn't been used before.
+ *
+ * This trades a little memory for fewer calculations.
+ * Cache lookup: O(log k)
+ ***********************************************************/
+const std::vector<glm::vec3>& SceneManager::GetCachedArcPoints(
+	float startAngleDeg,
+	float endAngleDeg,
+	unsigned int segmentCount)
+{
+	ArcCacheKey key =
+		std::make_tuple(startAngleDeg, endAngleDeg, segmentCount);
+
+	auto it = m_arcPointCache.find(key);
+
+	if (it != m_arcPointCache.end())
+	{
+		return it->second;
+	}
+
+	auto points = GenerateArcPoints(
+		startAngleDeg,
+		endAngleDeg,
+		segmentCount);
+
+	auto result = m_arcPointCache.emplace(
+		key,
+		std::move(points));
+
+	return result.first->second;
 }
 
 /***********************************************************
@@ -432,13 +505,14 @@ void SceneManager::LoadSceneTextures()
 void SceneManager::DefineObjectMaterials()
 {
 
+	m_objectMaterials.clear();
 	// Road - asphalt
 	OBJECT_MATERIAL roadMaterial;
 	roadMaterial.diffuseColor = glm::vec3(0.30f, 0.30f, 0.30f);
 	roadMaterial.specularColor = glm::vec3(0.05f, 0.05f, 0.05f);
 	roadMaterial.shininess = 2.0;
 	roadMaterial.tag = "roadMaterial";
-	m_objectMaterials.push_back(roadMaterial);
+	m_objectMaterials[roadMaterial.tag] = roadMaterial;
 
 	// Brick - for houses in background
 	OBJECT_MATERIAL brickMaterial;
@@ -446,7 +520,7 @@ void SceneManager::DefineObjectMaterials()
 	brickMaterial.specularColor = glm::vec3(0.03f, 0.03f, 0.03f);  
 	brickMaterial.shininess = 5.0f;                               
 	brickMaterial.tag = "brickMaterial";
-	m_objectMaterials.push_back(brickMaterial);
+	m_objectMaterials[brickMaterial.tag] = brickMaterial;
 
 	// Rim - carbon fiber 
 	OBJECT_MATERIAL rimMaterial;
@@ -454,7 +528,7 @@ void SceneManager::DefineObjectMaterials()
 	rimMaterial.specularColor = glm::vec3(0.35f, 0.35f, 0.35f);
 	rimMaterial.shininess = 24.0;
 	rimMaterial.tag = "rimMaterial";
-	m_objectMaterials.push_back(rimMaterial);
+	m_objectMaterials[rimMaterial.tag] = rimMaterial;
 
 	// Tire - rubber
 	OBJECT_MATERIAL tireMaterial;
@@ -462,7 +536,7 @@ void SceneManager::DefineObjectMaterials()
 	tireMaterial.specularColor = glm::vec3(0.02f, 0.02f, 0.02f);
 	tireMaterial.shininess = 1.0;
 	tireMaterial.tag = "tireMaterial";
-	m_objectMaterials.push_back(tireMaterial);
+	m_objectMaterials[tireMaterial.tag] = tireMaterial;
 
 	// Hub - aluminium
 	OBJECT_MATERIAL hubMaterial;
@@ -470,7 +544,7 @@ void SceneManager::DefineObjectMaterials()
 	hubMaterial.specularColor = glm::vec3(0.55f, 0.55f, 0.60f);
 	hubMaterial.shininess = 16.0;
 	hubMaterial.tag = "hubMaterial";
-	m_objectMaterials.push_back(hubMaterial);
+	m_objectMaterials[hubMaterial.tag] = hubMaterial;
 
 	// Spoke - steel/silver
 	OBJECT_MATERIAL spokeMaterial;
@@ -478,7 +552,7 @@ void SceneManager::DefineObjectMaterials()
 	spokeMaterial.specularColor = glm::vec3(0.80f, 0.80f, 0.85f);
 	spokeMaterial.shininess = 48.0;
 	spokeMaterial.tag = "spokeMaterial";
-	m_objectMaterials.push_back(spokeMaterial);
+	m_objectMaterials[spokeMaterial.tag] = spokeMaterial;
 
 	// Vinyl - satin
 	OBJECT_MATERIAL vinylMaterial;
@@ -486,7 +560,7 @@ void SceneManager::DefineObjectMaterials()
 	vinylMaterial.specularColor = glm::vec3(0.35f, 0.35f, 0.38f);
 	vinylMaterial.shininess = 32.0;
 	vinylMaterial.tag = "vinylMaterial";
-	m_objectMaterials.push_back(vinylMaterial);
+	m_objectMaterials[vinylMaterial.tag] = vinylMaterial;
 
 	// Barrier Plastic 
 	OBJECT_MATERIAL barrierPlasticMaterial;
@@ -494,7 +568,7 @@ void SceneManager::DefineObjectMaterials()
 	barrierPlasticMaterial.specularColor = glm::vec3(0.10f, 0.10f, 0.10f);
 	barrierPlasticMaterial.shininess = 4.0;
 	barrierPlasticMaterial.tag = "barrierPlastic";
-	m_objectMaterials.push_back(barrierPlasticMaterial);
+	m_objectMaterials[barrierPlasticMaterial.tag] = barrierPlasticMaterial;
 
 	// Dark Plastic - for arch
 	OBJECT_MATERIAL darkPlasticMaterial;
@@ -502,7 +576,7 @@ void SceneManager::DefineObjectMaterials()
 	darkPlasticMaterial.specularColor = glm::vec3(0.25f, 0.25f, 0.25f);
 	darkPlasticMaterial.shininess = 24.0f;
 	darkPlasticMaterial.tag = "darkPlasticMaterial";
-	m_objectMaterials.push_back(darkPlasticMaterial);
+	m_objectMaterials[darkPlasticMaterial.tag] = darkPlasticMaterial;
 
 	// Frame - Glossy White Finish
 	OBJECT_MATERIAL frameMaterial;
@@ -510,7 +584,7 @@ void SceneManager::DefineObjectMaterials()
 	frameMaterial.specularColor = glm::vec3(0.65f, 0.65f, 0.65f);
 	frameMaterial.shininess = 96.0f;   // tight highlight
 	frameMaterial.tag = "frameMaterial";
-	m_objectMaterials.push_back(frameMaterial);
+	m_objectMaterials[frameMaterial.tag] = frameMaterial;
 
 	// White wood - low gloss
 	OBJECT_MATERIAL woodMaterial;
@@ -518,7 +592,7 @@ void SceneManager::DefineObjectMaterials()
 	woodMaterial.specularColor = glm::vec3(0.04f, 0.04f, 0.04f);
 	woodMaterial.shininess = 6.0f;
 	woodMaterial.tag = "woodMaterial";
-	m_objectMaterials.push_back(woodMaterial);
+	m_objectMaterials[woodMaterial.tag] = woodMaterial;
 }
 
 /***********************************************************
@@ -621,6 +695,21 @@ void SceneManager::RenderWheel(
 	float wheelRadius = wheelParams.wheelRadius;
 	const unsigned int spokeCount = wheelParams.spokeCount;
 
+	// CS-499 Enhancement:
+	// All six wheels use the same spoke layout, so there's no reason
+	// to keep recalculating the directions. Reuse the cached points
+	// and ignore the duplicate endpoint at 360 degrees.
+
+	if (spokeCount == 0)
+	{
+		return;
+	}
+
+	const auto& spokeDirections = GetCachedArcPoints(
+		0.0f,
+		360.0f,
+		spokeCount);
+
 	// proportions derived from wheel radius
 	float hubRadius = wheelRadius * wheelParams.hubRadiusFactor;
 	float hubWidth = wheelRadius * wheelParams.hubWidthFactor;
@@ -709,12 +798,11 @@ void SceneManager::RenderWheel(
 	for (unsigned int i = 0; i < spokeCount; i++)
 	{
 		float thetaDeg = (float)i * angleStepDeg;
-		float thetaRad = glm::radians(thetaDeg);
 
-		// spokes radiate in the wheel face plane (XY) 
-		float dirX = cos(thetaRad);
-		float dirY = sin(thetaRad);
-		glm::vec3 spokeDir = glm::normalize(glm::vec3(dirX, dirY, 0.0f));
+		// CS-499 Enhancement:
+		// Grab the saved spoke direction instead of recalculating
+		// sine, cosine, and normalization for every spoke.
+		glm::vec3 spokeDir = spokeDirections[i];
 
 		// alternate slight tilt to suggest basic lacing 
 		float tilt = (i % 2 == 0) ? laceTiltDeg : -laceTiltDeg;
@@ -930,24 +1018,15 @@ void SceneManager::RenderFrameTube(
 	}
 }
 
-/***********************************************************
- *  RenderArcTubeXY()
- *
- *  Basis:
- *  Parametric circle in X-Y:
- *      x = cx + r cos(theta)
- *      y = cy + r sin(theta)
- *      z = cz + zOffset
- *
- *  Conceptual Inspiration:
- *  Inspired by torus mesh parameterization; torus uses
- *  two angles, but here sencond parameter is removed and
- *  cyclinders are subbed for segments a mesh wouoduse.
- *
- *  Parameters:
- *  arcCenter, arcRadius, startAngleDeg, endAngleDeg,
- *  zOffset, segmentCount, tubeParams.
- ***********************************************************/
+ /***********************************************************
+  * CS-499 Enhancement: RenderArcTubeXY()
+  *
+  * Reuses the same cached geometry system as the wheels.
+  * The radius and position are applied afterward, so both
+  * handlebars can share the same points without recalculating them.
+  *
+  * The actual rendering stays the same.
+  ***********************************************************/
 void SceneManager::RenderArcTubeXY(
 	glm::vec3 arcCenter,
 	float arcRadius,
@@ -957,47 +1036,37 @@ void SceneManager::RenderArcTubeXY(
 	int segmentCount,
 	const FRAME_PARAMS& tubeParams)
 {
-	// Safety check: prevent division by zero and unnecessary work
 	if (segmentCount < 1)
 	{
 		return;
 	}
 
-	// Compute angular step size between each segment.
-	// This divides the total angular sweep evenly.
-	float angleStep = (endAngleDeg - startAngleDeg) / (float)segmentCount;
+	// Get the saved arc points, or generate them if needed.
+	const auto& arcPoints = GetCachedArcPoints(
+		startAngleDeg,
+		endAngleDeg,
+		static_cast<unsigned int>(segmentCount));
 
-	// Initialize current angle at start
-	float thetaDeg = startAngleDeg;
+	glm::vec3 prevPoint =
+		arcCenter + (arcPoints[0] * arcRadius);
 
-	// Compute the first point on the arc using the parametric equations.
-	glm::vec3 prevPoint;
+	prevPoint.z += zOffset;
 
-	float thetaRad = glm::radians(thetaDeg);
-
-	prevPoint.x = arcCenter.x + arcRadius * cos(thetaRad);
-	prevPoint.y = arcCenter.y + arcRadius * sin(thetaRad);
-	prevPoint.z = arcCenter.z + zOffset; // constant Z plane offset
-
-	// for each segment, compute the next point along the arc and draw a tube between the previous and next points
-	for (int i = 0; i < segmentCount; i++)
+	for (int i = 1; i <= segmentCount; i++)
 	{
-		// Advance parameter ?
-		thetaDeg += angleStep;
-		thetaRad = glm::radians(thetaDeg);
+		// Scale and position each saved point, then connect it
+		// to the previous one using the existing tube renderer.
+		glm::vec3 nextPoint =
+			arcCenter + (arcPoints[i] * arcRadius);
 
-		glm::vec3 nextPoint;
+		nextPoint.z += zOffset;
 
-		// Parametric circle evaluation
-		nextPoint.x = arcCenter.x + arcRadius * cos(thetaRad);
-		nextPoint.y = arcCenter.y + arcRadius * sin(thetaRad);
-		nextPoint.z = arcCenter.z + zOffset;
+		RenderFrameTube(
+			prevPoint,
+			nextPoint,
+			tubeParams,
+			false);
 
-		// Draw a cylindrical segment between adjacent arc points.
-		// This approximates a smooth curved tube.
-		RenderFrameTube(prevPoint, nextPoint, tubeParams, false);
-
-		// Move forward along the curve
 		prevPoint = nextPoint;
 	}
 }
