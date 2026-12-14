@@ -289,6 +289,9 @@ const std::vector<glm::vec3>& SceneManager::GetCachedArcPoints(
 	float endAngleDeg,
 	unsigned int segmentCount)
 {
+	// CS-499 Enhancement: cache unit-circle points, not positioned bike parts.
+	// Radius, rotation, and position are applied by the drawing code, so they do not
+	// need separate cache entries. Changing the angles or segment count creates a new key.
 	ArcCacheKey key =
 		std::make_tuple(startAngleDeg, endAngleDeg, segmentCount);
 
@@ -308,6 +311,8 @@ const std::vector<glm::vec3>& SceneManager::GetCachedArcPoints(
 		key,
 		std::move(points));
 
+	// CS-499 Enhancement: return a reference to the stored points instead of copying
+	// the vector. The map owns them for the lifetime of this SceneManager.
 	return result.first->second;
 }
 
