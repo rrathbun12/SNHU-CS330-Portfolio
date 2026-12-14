@@ -289,8 +289,8 @@ const std::vector<glm::vec3>& SceneManager::GetCachedArcPoints(
 	float endAngleDeg,
 	unsigned int segmentCount)
 {
-	// CS-499 Enhancement: cache unit-circle points by angles and segment count.
-	// Drawing applies each part's size and position.
+	// CS-499 Enhancement: cache unit-circle points by angles and segment count
+	// Drawing applies each part's size and position
 	ArcCacheKey key =
 		std::make_tuple(startAngleDeg, endAngleDeg, segmentCount);
 
@@ -310,7 +310,7 @@ const std::vector<glm::vec3>& SceneManager::GetCachedArcPoints(
 		key,
 		std::move(points));
 
-	// CS-499 Enhancement: return the map's points by reference to avoid copying.
+	// CS-499 Enhancement: reuse the map's points instead of copying them
 	return result.first->second;
 }
 
